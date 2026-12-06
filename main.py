@@ -227,7 +227,7 @@ class DocReaderApp(App):
 
     # ---------------- reader ----------------
     def open_file(self, path):
-        ids = self.root.get_screen("reader").ids
+        ids = self.root.ids
         ids.title.text = os.path.basename(path)
         ids.body.text = "Loading..."
         ids.pageinfo.text = ""
@@ -247,7 +247,7 @@ class DocReaderApp(App):
         self._render()
 
     def _render(self):
-        ids = self.root.get_screen("reader").ids
+        ids = self.root.ids
         ids.body.text = self.pages[self.page]
         ids.pageinfo.text = "%d / %d" % (self.page + 1, len(self.pages))
         ids.scroll.scroll_y = 1
