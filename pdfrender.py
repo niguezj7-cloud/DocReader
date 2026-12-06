@@ -16,6 +16,7 @@ class PdfDoc:
             "Config": autoclass("android.graphics.Bitmap$Config"),
             "Fmt": autoclass("android.graphics.Bitmap$CompressFormat"),
             "FOS": autoclass("java.io.FileOutputStream"),
+            "Matrix": autoclass("android.graphics.Matrix"),
         }
         File = autoclass("java.io.File")
         PFD = autoclass("android.os.ParcelFileDescriptor")
@@ -59,7 +60,11 @@ class PdfDoc:
                 h = max(1, int(width_px * ph / pw))
                 bmp = j["Bitmap"].createBitmap(width_px, h, j["Config"].ARGB_8888)
                 bmp.eraseColor(-1)  # opaque white (0xFFFFFFFF)
-                page.render(bmp, None, None, 1)  # RENDER_MODE_FOR_DISPLAY
+                # Without a matrix Android draws the page at 72 dpi in the top-left corner,
+                # so scale it to fill the whole bitmap.
+                m = j["Matrix"]()
+                m.setScale(float(width_px) / pw, float(h) / ph)
+                page.render(bmp, None, m, 1)  # RENDER_MODE_FOR_DISPLAY
                 os.makedirs(cache_dir, exist_ok=True)
                 fos = j["FOS"](out_path)
                 try:

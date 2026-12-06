@@ -54,6 +54,7 @@ ScreenManager:
         name: 'list'
         BoxLayout:
             orientation: 'vertical'
+            padding: 0, app.inset_top, 0, app.inset_bottom
             BoxLayout:
                 size_hint_y: None
                 height: dp(52)
@@ -89,6 +90,7 @@ ScreenManager:
         name: 'reader'
         BoxLayout:
             orientation: 'vertical'
+            padding: 0, app.inset_top, 0, app.inset_bottom
             BoxLayout:
                 size_hint_y: None
                 height: dp(48)
@@ -144,6 +146,7 @@ ScreenManager:
         name: 'viewer'
         BoxLayout:
             orientation: 'vertical'
+            padding: 0, app.inset_top, 0, app.inset_bottom
             Button:
                 text: '< Back'
                 size_hint_y: None
@@ -170,6 +173,9 @@ def human(n):
 
 class DocReaderApp(App):
     font_sp = NumericProperty(16)
+    inset_top = NumericProperty(0)      # status bar height (edge-to-edge)
+    inset_bottom = NumericProperty(0)   # navigation bar height
+    err_text = StringProperty("")
     BATCH = 6  # content blocks added per lazy-load step
 
     def build(self):
@@ -184,6 +190,7 @@ class DocReaderApp(App):
         self.pdf_mode = None          # None | 'pages' | 'text'
         self.pdf_zoom = 1.0
         self.slots, self.loading, self.want = [], set(), set()
+        self.failed = set()
         self.gen = 0                  # bumped to invalidate in-flight background work
         self._vis_ev = None
         self.pool = ThreadPoolExecutor(max_workers=1)      # page thumbnails + PDF open
@@ -197,9 +204,28 @@ class DocReaderApp(App):
     def on_start(self):
         self.request_permissions()
         self.scan()
+        Clock.schedule_once(self._update_insets, 0.3)
 
     def on_resume(self):
         self.scan()
+        Clock.schedule_once(self._update_insets, 0.3)
+
+    def _update_insets(self, dt=None, tries=0):
+        """Keep content clear of the status/navigation bars (Android forces edge-to-edge)."""
+        if platform != "android":
+            return
+        try:
+            from jnius import autoclass
+            act = autoclass("org.kivy.android.PythonActivity").mActivity
+            wi = act.getWindow().getDecorView().getRootWindowInsets()
+            if wi is None:
+                if tries < 10:
+                    Clock.schedule_once(lambda d: self._update_insets(tries=tries + 1), 0.3)
+                return
+            self.inset_top = wi.getSystemWindowInsetTop()
+            self.inset_bottom = wi.getSystemWindowInsetBottom()
+        except Exception as e:
+            print("insets failed:", e)
 
     # ---------------- permissions ----------------
     def request_permissions(self):
@@ -288,6 +314,7 @@ class DocReaderApp(App):
         self.chunks, self.next_i, self._busy = [], 0, False
         self.pdf_mode = None
         self.slots, self.loading, self.want = [], set(), set()
+        self.failed, self.err_text = set(), ""
 
     def _set_mode_btn(self, text):
         self.root.ids.mode_btn.text = text
@@ -443,27 +470,40 @@ class DocReaderApp(App):
             elif slot.texture is not None and (off > far_hi or off + slot.height < far_lo):
                 slot.clear_texture()  # free memory for pages far from the viewport
         self.want = want
-        if first is not None:
+        if self.err_text:
+            self.root.ids.pageinfo.text = self.err_text
+        elif first is not None:
             self.root.ids.pageinfo.text = "Page %d / %d" % (first + 1, len(self.slots))
         for i in sorted(want):
-            if i not in self.loading and self.slots[i].texture is None:
+            if i not in self.loading and i not in self.failed and self.slots[i].texture is None:
                 self.loading.add(i)
                 self.pool.submit(self._render_job, self.pdf, i, self._page_px(), self.gen)
 
     def _render_job(self, doc, i, wpx, gen):
         """Worker thread: render one page image."""
-        out = None
+        out, err = None, ""
         if gen == self.gen and i in self.want:
             try:
                 out = doc.render(i, wpx, self.cache_dir)
             except Exception as e:
                 print("page render failed:", i, e)
-        Clock.schedule_once(lambda dt: self._page_ready(i, out, gen))
+                err = "Render error p%d: %s" % (i + 1, str(e)[:120])
+        Clock.schedule_once(lambda dt: self._page_ready(i, out, gen, err))
 
-    def _page_ready(self, i, out, gen):
+    def _page_ready(self, i, out, gen, err=""):
         self.loading.discard(i)
-        if gen == self.gen and out and i < len(self.slots):
+        if gen != self.gen or i >= len(self.slots):
+            return
+        if err:
+            self.failed.add(i)
+            self.err_text = err
+            self.root.ids.pageinfo.text = err
+        elif out:
             self.slots[i].set_source(out)
+            if self.slots[i].texture is None:
+                self.failed.add(i)
+                self.err_text = "Could not load image for page %d" % (i + 1)
+                self.root.ids.pageinfo.text = self.err_text
 
     def toggle_pdf_mode(self):
         path = self.cur_path
@@ -543,6 +583,8 @@ class DocReaderApp(App):
             self.pdf_zoom = max(1.0, min(3.0, self.pdf_zoom + d * 0.25))
             self.gen += 1  # drop in-flight renders at the old resolution
             self.loading.clear()
+            self.failed.clear()
+            self.err_text = ""
             for s in self.slots:
                 s.clear_texture()
             self._pages_layout()
