@@ -1,20 +1,28 @@
 import os
+import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
 from kivy.factory import Factory
 from kivy.lang import Builder
-from kivy.properties import StringProperty, NumericProperty
+from kivy.metrics import dp
+from kivy.properties import NumericProperty, StringProperty
 from kivy.uix.button import Button
-from kivy.utils import platform, escape_markup
+from kivy.uix.label import Label
+from kivy.uix.scatter import Scatter
+from kivy.utils import escape_markup, platform
 
+import blocks
 import readers
 
 KV = """
 #:import dp kivy.metrics.dp
 #:import sp kivy.metrics.sp
+#:import NoTransition kivy.uix.screenmanager.NoTransition
 
 <FileRow>:
     size_hint_y: None
@@ -35,7 +43,13 @@ KV = """
     valign: 'top'
     font_size: sp(app.font_sp)
 
+<HeadingLabel@ChunkLabel>:
+    bold: True
+    font_size: sp(app.font_sp * 1.25)
+    color: .75, .87, 1, 1
+
 ScreenManager:
+    transition: NoTransition()
     Screen:
         name: 'list'
         BoxLayout:
@@ -90,6 +104,14 @@ ScreenManager:
                     text_size: self.width - dp(12), None
                     halign: 'left'
                 Button:
+                    id: mode_btn
+                    text: ''
+                    size_hint_x: None
+                    width: 0
+                    opacity: 1 if self.width > 0 else 0
+                    disabled: self.width <= 0
+                    on_release: app.toggle_pdf_mode()
+                Button:
                     text: 'A-'
                     size_hint_x: None
                     width: dp(48)
@@ -111,12 +133,24 @@ ScreenManager:
                     size_hint_y: None
                     height: self.minimum_height
                     padding: dp(12)
+                    spacing: dp(8)
             Label:
                 id: pageinfo
                 size_hint_y: None
                 height: dp(24)
                 font_size: '12sp'
                 color: .7, .7, .7, 1
+    Screen:
+        name: 'viewer'
+        BoxLayout:
+            orientation: 'vertical'
+            Button:
+                text: '< Back'
+                size_hint_y: None
+                height: dp(48)
+                on_release: app.close_viewer()
+            FloatLayout:
+                id: vbox
 """
 
 SKIP_DIRS = {"android", "data", "obb", "cache", "lost.dir"}
@@ -136,14 +170,27 @@ def human(n):
 
 class DocReaderApp(App):
     font_sp = NumericProperty(16)
-    BATCH = 6          # sections added per lazy-load step
+    BATCH = 6  # content blocks added per lazy-load step
 
     def build(self):
         self.title = "DocReader"
-        self.files = []       # list of (path, size, mtime)
+        self.files = []
         self.chunks = []
         self.next_i = 0
         self._busy = False
+        self.cur_path = None
+        # PDF page mode state
+        self.pdf = None
+        self.pdf_mode = None          # None | 'pages' | 'text'
+        self.pdf_zoom = 1.0
+        self.slots, self.loading, self.want = [], set(), set()
+        self.gen = 0                  # bumped to invalidate in-flight background work
+        self._vis_ev = None
+        self.pool = ThreadPoolExecutor(max_workers=1)      # page thumbnails + PDF open
+        self.pool_big = ThreadPoolExecutor(max_workers=1)  # full-screen page renders
+        self.cache_dir = os.path.join(self.user_data_dir, "cache")
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
+        os.makedirs(self.cache_dir, exist_ok=True)
         Window.bind(on_keyboard=self._on_key)
         return Builder.load_string(KV)
 
@@ -228,50 +275,108 @@ class DocReaderApp(App):
         self.root.ids.rv.data = rows
         self.root.ids.status.text = "%d document(s)" % len(rows)
 
-    # ---------------- reader ----------------
-    def open_file(self, path):
+    # ---------------- reader: common ----------------
+    def _reset_reader(self, name):
         ids = self.root.ids
-        ids.title.text = os.path.basename(path)
+        self.gen += 1
+        self._close_pdf()
         ids.content.clear_widgets()
+        self._text_layout()
+        ids.title.text = name
         ids.pageinfo.text = "Loading..."
-        self.chunks, self.next_i = [], 0
+        ids.mode_btn.width = 0
+        self.chunks, self.next_i, self._busy = [], 0, False
+        self.pdf_mode = None
+        self.slots, self.loading, self.want = [], set(), set()
+
+    def _set_mode_btn(self, text):
+        self.root.ids.mode_btn.text = text
+        self.root.ids.mode_btn.width = dp(72)
+
+    def _text_layout(self):
+        ids = self.root.ids
+        ids.content.size_hint_x = 1
+        ids.scroll.do_scroll_x = False
+        ids.scroll.scroll_x = 0
+
+    def _pages_layout(self):
+        ids = self.root.ids
+        ids.content.size_hint_x = None
+        ids.content.width = ids.scroll.width * self.pdf_zoom
+        ids.scroll.do_scroll_x = self.pdf_zoom > 1.01
+
+    def _close_pdf(self):
+        if self.pdf:
+            try:
+                self.pdf.close()
+            except Exception:
+                pass
+            self.pdf = None
+
+    def open_file(self, path):
+        self._reset_reader(os.path.basename(path))
+        self.cur_path = path
+        self.pdf_zoom = 1.0
         self.root.current = "reader"
-        threading.Thread(target=self._load, args=(path,), daemon=True).start()
+        if path.lower().endswith(".pdf") and platform == "android":
+            self.pool.submit(self._open_pdf, path, self.gen)
+        else:
+            threading.Thread(target=self._load, args=(path, self.gen), daemon=True).start()
 
-    def _load(self, path):
+    # ---------------- reader: text/blocks mode ----------------
+    def _load(self, path, gen):
         try:
-            text = readers.extract(path)
+            chunks = readers.to_chunks(readers.extract(path, self.cache_dir))
         except Exception as e:
-            text = "Could not open file:\n%s" % e
-        chunks = readers.paginate(text, 1200)
-        Clock.schedule_once(lambda dt: self._show(chunks))
+            chunks = [("text", "Could not open file:\n%s" % e)]
+        Clock.schedule_once(lambda dt: self._show(chunks, gen))
 
-    def _show(self, chunks):
+    def _show(self, chunks, gen):
+        if gen != self.gen:
+            return
         ids = self.root.ids
         self.chunks, self.next_i, self._busy = chunks, 0, False
         ids.content.clear_widgets()
         self._add_chunks(self.BATCH * 2)
         ids.scroll.scroll_y = 1
 
+    def _make_widget(self, kind, val):
+        try:
+            if kind == "heading":
+                return Factory.HeadingLabel(text=val)
+            if kind == "image":
+                return blocks.PictureBlock(source=val, on_tap=self.show_picture)
+            if kind == "table":
+                return blocks.TableBlock(val)
+            if kind == "chart":
+                return blocks.ChartBlock(val)
+        except Exception as e:
+            return Factory.ChunkLabel(text="[Could not display %s: %s]" % (kind, e))
+        return Factory.ChunkLabel(text=val)
+
     def _add_chunks(self, n):
         box = self.root.ids.content
         for _ in range(n):
             if self.next_i >= len(self.chunks):
                 break
-            box.add_widget(Factory.ChunkLabel(text=self.chunks[self.next_i]))
+            kind, val = self.chunks[self.next_i]
+            box.add_widget(self._make_widget(kind, val))
             self.next_i += 1
         self.root.ids.pageinfo.text = "%d%% loaded" % (
             100 * self.next_i // max(len(self.chunks), 1))
 
     def maybe_more(self):
-        """Append the next batch of sections when the user nears the bottom."""
+        """Text mode: append the next batch near the bottom. Page mode: load visible pages."""
+        if self.pdf_mode == "pages":
+            self._sched_visible()
+            return
         sv, box = self.root.ids.scroll, self.root.ids.content
         if self._busy or self.next_i >= len(self.chunks) or sv.scroll_y > 0.25:
             return
         self._busy = True
         dist_top = (1 - sv.scroll_y) * max(box.height - sv.height, 0)
         self._add_chunks(self.BATCH)
-        Clock.schedule_once(lambda dt: self._restore(dist_top), 0.05)
+        Clock.schedule_once(lambda dt: self._restore(dist_top), 0.1)
 
     def _restore(self, dist_top):
         """Keep the reading position steady after content was appended."""
@@ -281,16 +386,186 @@ class DocReaderApp(App):
             sv.scroll_y = max(0.0, min(1.0, 1 - dist_top / extra))
         self._busy = False
 
+    # ---------------- reader: PDF page mode (Android) ----------------
+    def _open_pdf(self, path, gen):
+        """Runs on the worker thread."""
+        try:
+            import pdfrender
+            doc = pdfrender.PdfDoc(path)
+        except Exception as e:
+            print("PdfRenderer unavailable, using text mode:", e)
+            self._load(path, gen)
+            return
+        Clock.schedule_once(lambda dt: self._show_pages(doc, gen))
+
+    def _show_pages(self, doc, gen):
+        if gen != self.gen:
+            doc.close()
+            return
+        ids = self.root.ids
+        self.pdf, self.pdf_mode = doc, "pages"
+        self._set_mode_btn("Text")
+        self._pages_layout()
+        ids.content.clear_widgets()
+        self.slots = []
+        for i, (pw, ph) in enumerate(doc.sizes):
+            slot = blocks.PictureBlock(aspect=ph / pw, native_cap=False,
+                                       on_tap=lambda b, i=i: self.open_pdf_page_viewer(i))
+            self.slots.append(slot)
+            ids.content.add_widget(slot)
+        ids.scroll.scroll_y = 1
+        ids.pageinfo.text = "Page 1 / %d" % doc.count
+        self._sched_visible(0.3)
+
+    def _page_px(self):
+        return int(min(self.root.ids.scroll.width * self.pdf_zoom - dp(24), 2600))
+
+    def _sched_visible(self, delay=0.12):
+        if self._vis_ev is None:
+            self._vis_ev = Clock.schedule_once(self._update_visible, delay)
+
+    def _update_visible(self, *a):
+        self._vis_ev = None
+        if self.pdf_mode != "pages" or not self.pdf:
+            return
+        sv, box = self.root.ids.scroll, self.root.ids.content
+        vh = sv.height
+        top_off = (1 - sv.scroll_y) * max(box.height - vh, 0)  # content top -> viewport top
+        lo, hi = top_off - vh, top_off + 2 * vh
+        far_lo, far_hi = top_off - 3 * vh, top_off + 4 * vh
+        want, first = set(), None
+        for i, slot in enumerate(self.slots):
+            off = box.top - slot.top
+            if off < hi and off + slot.height > lo:
+                want.add(i)
+                if first is None and off + slot.height > top_off:
+                    first = i
+            elif slot.texture is not None and (off > far_hi or off + slot.height < far_lo):
+                slot.clear_texture()  # free memory for pages far from the viewport
+        self.want = want
+        if first is not None:
+            self.root.ids.pageinfo.text = "Page %d / %d" % (first + 1, len(self.slots))
+        for i in sorted(want):
+            if i not in self.loading and self.slots[i].texture is None:
+                self.loading.add(i)
+                self.pool.submit(self._render_job, self.pdf, i, self._page_px(), self.gen)
+
+    def _render_job(self, doc, i, wpx, gen):
+        """Worker thread: render one page image."""
+        out = None
+        if gen == self.gen and i in self.want:
+            try:
+                out = doc.render(i, wpx, self.cache_dir)
+            except Exception as e:
+                print("page render failed:", i, e)
+        Clock.schedule_once(lambda dt: self._page_ready(i, out, gen))
+
+    def _page_ready(self, i, out, gen):
+        self.loading.discard(i)
+        if gen == self.gen and out and i < len(self.slots):
+            self.slots[i].set_source(out)
+
+    def toggle_pdf_mode(self):
+        path = self.cur_path
+        if not path:
+            return
+        was_pages = self.pdf_mode == "pages"
+        self._reset_reader(os.path.basename(path))
+        if was_pages:
+            self.pdf_mode = "text"
+            self._set_mode_btn("Pages")
+            threading.Thread(target=self._load, args=(path, self.gen), daemon=True).start()
+        else:
+            self.pool.submit(self._open_pdf, path, self.gen)
+
+    # ---------------- full-screen pinch-zoom viewer ----------------
+    def show_picture(self, block):
+        if block.texture is not None:
+            self._open_viewer(block.texture)
+
+    def open_pdf_page_viewer(self, i):
+        if not self.pdf:
+            return
+        self._open_viewer(None)
+        wpx = int(min(Window.width * 3, 2800))
+        self.pool_big.submit(self._render_big, self.pdf, i, wpx)
+
+    def _render_big(self, doc, i, wpx):
+        try:
+            out = doc.render(i, wpx, self.cache_dir)
+        except Exception as e:
+            print("big render failed:", e)
+            out = None
+        Clock.schedule_once(lambda dt: self._viewer_from_path(out))
+
+    def _open_viewer(self, texture):
+        vb = self.root.ids.vbox
+        vb.clear_widgets()
+        self.root.current = "viewer"
+        if texture is not None:
+            Clock.schedule_once(lambda dt: self._viewer_texture(texture), 0.15)
+        else:
+            vb.add_widget(Label(text="Rendering page..."))
+
+    def _viewer_from_path(self, path):
+        if self.root.current != "viewer":
+            return
+        tex = None
+        if path:
+            try:
+                tex = CoreImage(path, nocache=True).texture
+            except Exception:
+                tex = None
+        if tex is not None:
+            self._viewer_texture(tex)
+        else:
+            vb = self.root.ids.vbox
+            vb.clear_widgets()
+            vb.add_widget(Label(text="Could not render page"))
+
+    def _viewer_texture(self, tex):
+        if self.root.current != "viewer":
+            return
+        vb = self.root.ids.vbox
+        vb.clear_widgets()
+        sc = Scatter(do_rotation=False, scale_min=0.9, scale_max=10,
+                     size_hint=(None, None), size=vb.size, pos=vb.pos)
+        sc.add_widget(blocks.FitPicture(tex, size=vb.size))
+        vb.add_widget(sc)
+
+    def close_viewer(self):
+        self.root.ids.vbox.clear_widgets()
+        self.root.current = "reader"
+
+    # ---------------- navigation / zoom ----------------
     def zoom(self, d):
+        if self.pdf_mode == "pages":
+            self.pdf_zoom = max(1.0, min(3.0, self.pdf_zoom + d * 0.25))
+            self.gen += 1  # drop in-flight renders at the old resolution
+            self.loading.clear()
+            for s in self.slots:
+                s.clear_texture()
+            self._pages_layout()
+            self._sched_visible(0.2)
+            return
         self.font_sp = max(10, min(30, self.font_sp + d))
 
     def back(self):
+        self.gen += 1
+        self._close_pdf()
+        self.pdf_mode = None
+        self.root.ids.content.clear_widgets()
+        self.slots = []
         self.root.current = "list"
 
     def _on_key(self, window, key, *args):
-        if key == 27 and self.root.current == "reader":  # Android back button
-            self.back()
-            return True
+        if key == 27:  # Android back button
+            if self.root.current == "viewer":
+                self.close_viewer()
+                return True
+            if self.root.current == "reader":
+                self.back()
+                return True
         return False
 
 
