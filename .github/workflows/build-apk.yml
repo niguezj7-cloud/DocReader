@@ -1,75 +1,152 @@
-name: Build Android APK
+name: Build DocReader (APK)
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      python_version:
+        description: "Python the app is built with (python3 + hostpython3 must match). 3.11.9 is the tested default."
+        default: "3.11.9"
+        required: true
 
 permissions:
-  contents: write   # needed to attach the APK to a release
+  contents: write
 
 env:
-  APP_DIR: .        # folder containing main.py and buildozer.spec
+  PY_APP_VERSION: ${{ github.event.inputs.python_version || '3.11.9' }}
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
-
     steps:
+      # The runner has ~14 GB free; SDK + NDK need more. Remove unused preinstalled software.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/local/share/powershell \
+                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+          sudo apt-get clean
+          # Recreate with runner-user ownership so setup-android can write there.
+          sudo mkdir -p /usr/local/lib/android
+          sudo chown -R "$(whoami)" /usr/local/lib/android
+          df -h /
+
       - uses: actions/checkout@v4
 
+      # Python only runs Buildozer itself; the app is built against python3==<PY_APP_VERSION> from the spec.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Install system packages
+      - name: System packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             git zip unzip autoconf automake libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
-            cmake libffi-dev libssl-dev build-essential ccache
+            zlib1g-dev libncurses5-dev libncursesw5-dev libffi-dev libssl-dev \
+            libltdl-dev cmake build-essential ccache binutils
+          sudo apt-get install -y libtinfo5 libncurses5 || true
 
-      - name: Install Buildozer
+      - name: Python tooling (pinned)
         run: |
           python -m pip install --upgrade pip
-          pip install buildozer "cython<3" virtualenv
+          pip install "buildozer==1.6.0" "cython<3.0" virtualenv "setuptools<81" wheel
 
-      - name: Cache Buildozer global dir (SDK/NDK)
+      # p4a re-creates its venv per architecture and upgrades pip each time, leaving a broken mix of pip files.
+      # Pinning pip to the bundled version stops the upgrade.
+      - name: Pin pip inside python-for-android's venv
+        run: |
+          echo "pip==24.0" > "$RUNNER_TEMP/pip-constraints.txt"
+          echo "PIP_CONSTRAINT=$RUNNER_TEMP/pip-constraints.txt" >> "$GITHUB_ENV"
+
+      - name: Use the requested Python version in the spec
+        run: |
+          sed -i "s/python3==[0-9.]*,hostpython3==[0-9.]*/python3==${PY_APP_VERSION},hostpython3==${PY_APP_VERSION}/" buildozer.spec
+          grep -n "^requirements" buildozer.spec
+
+      - name: Check buildozer.spec pins
+        run: |
+          for p in "p4a.branch = v2026.05.09" "android.api = 36" "android.minapi = 24" "android.ndk = 28c" "hostpython3==${PY_APP_VERSION}"; do
+            grep -qF "$p" buildozer.spec || { echo "MISSING in buildozer.spec: $p"; exit 1; }
+          done
+          python -m py_compile main.py readers.py
+
+      - name: Cache Buildozer data
         uses: actions/cache@v4
         with:
-          path: ~/.buildozer
-          key: buildozer-global-${{ hashFiles(format('{0}/buildozer.spec', env.APP_DIR)) }}
-          restore-keys: buildozer-global-
+          path: |
+            ~/.buildozer
+            .buildozer
+          key: buildozer-${{ runner.os }}-${{ env.PY_APP_VERSION }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            buildozer-${{ runner.os }}-${{ env.PY_APP_VERSION }}-
 
-      - name: Cache app build dir
-        uses: actions/cache@v4
+      # Buildozer's own SDK bootstrap is unreliable on current runners (it tries a
+      # nonexistent build-tools preview and then can't find aidl). Install a known-good
+      # SDK with setup-android and stage it where buildozer expects it.
+      - name: Set up Android SDK (cmdline-tools, build-tools, platform)
+        uses: android-actions/setup-android@v3
         with:
-          path: ${{ env.APP_DIR }}/.buildozer
-          key: buildozer-app-${{ hashFiles(format('{0}/buildozer.spec', env.APP_DIR), format('{0}/*.py', env.APP_DIR)) }}
-          restore-keys: buildozer-app-
+          packages: "platform-tools build-tools;35.0.0 platforms;android-36"
 
+      - name: Stage SDK into buildozer's expected location
+        run: |
+          BZ_SDK="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$BZ_SDK"
+          cp -r "$ANDROID_SDK_ROOT/." "$BZ_SDK/"
+
+          # buildozer 1.6.0 looks for sdkmanager at this legacy path.
+          CMDLINE_BIN=$(ls -d "$BZ_SDK"/cmdline-tools/*/bin | head -1)
+          mkdir -p "$BZ_SDK/tools/bin"
+          ln -sf "$CMDLINE_BIN/sdkmanager" "$BZ_SDK/tools/bin/sdkmanager"
+          ln -sf "$CMDLINE_BIN/avdmanager" "$BZ_SDK/tools/bin/avdmanager"
+
+          mkdir -p "$BZ_SDK/licenses"
+          printf '8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' \
+            >> "$BZ_SDK/licenses/android-sdk-license"
+          printf '84831b9409646a918e30573bab4c9c91346d8abd\n' \
+            >> "$BZ_SDK/licenses/android-sdk-preview-license"
+          for f in android-sdk-license android-sdk-preview-license; do
+            awk 'NF && !seen[$0]++' "$BZ_SDK/licenses/$f" > "$BZ_SDK/licenses/$f.tmp" \
+              && mv "$BZ_SDK/licenses/$f.tmp" "$BZ_SDK/licenses/$f"
+          done
+          yes | "$BZ_SDK/tools/bin/sdkmanager" --sdk_root="$BZ_SDK" --licenses > /dev/null || true
+
+      # Debug APK: signed with a random debug key. Fine for sideloading, not for Play.
       - name: Build debug APK
-        working-directory: ${{ env.APP_DIR }}
-        run: buildozer -v android debug
+        run: |
+          buildozer -v android debug
+          df -h /
 
-      - name: Upload APK artifact
+      - name: List result
+        run: ls -lh bin/
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: docreader-apk
-          path: ${{ env.APP_DIR }}/bin/*.apk
+          name: docreader-debug-apk
+          path: bin/*.apk
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.APP_DIR }}/bin/*.apk
+          files: bin/*.apk
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buildozer-logs
+          path: .buildozer/logs/**
+          if-no-files-found: ignore
