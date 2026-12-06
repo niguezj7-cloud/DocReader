@@ -4,6 +4,7 @@ import threading
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
+from kivy.factory import Factory
 from kivy.lang import Builder
 from kivy.properties import StringProperty, NumericProperty
 from kivy.uix.button import Button
@@ -13,6 +14,7 @@ import readers
 
 KV = """
 #:import dp kivy.metrics.dp
+#:import sp kivy.metrics.sp
 
 <FileRow>:
     size_hint_y: None
@@ -25,9 +27,13 @@ KV = """
     background_color: .13, .14, .17, 1
     on_release: app.open_file(self.path)
 
-<Bar@Button>:
+<ChunkLabel@Label>:
     size_hint_y: None
-    height: dp(48)
+    height: self.texture_size[1]
+    text_size: self.width, None
+    halign: 'left'
+    valign: 'top'
+    font_size: sp(app.font_sp)
 
 ScreenManager:
     Screen:
@@ -96,26 +102,21 @@ ScreenManager:
             ScrollView:
                 id: scroll
                 do_scroll_x: False
-                Label:
-                    id: body
+                bar_width: dp(6)
+                scroll_type: ['bars', 'content']
+                on_scroll_y: app.maybe_more()
+                BoxLayout:
+                    id: content
+                    orientation: 'vertical'
                     size_hint_y: None
-                    height: max(self.texture_size[1] + dp(24), scroll.height)
-                    text_size: self.width - dp(24), None
-                    halign: 'left'
-                    valign: 'top'
-                    padding: dp(12), dp(12)
-                    font_size: app.font_sp
-            BoxLayout:
+                    height: self.minimum_height
+                    padding: dp(12)
+            Label:
+                id: pageinfo
                 size_hint_y: None
-                height: dp(48)
-                Button:
-                    text: '< Prev'
-                    on_release: app.turn(-1)
-                Label:
-                    id: pageinfo
-                Button:
-                    text: 'Next >'
-                    on_release: app.turn(1)
+                height: dp(24)
+                font_size: '12sp'
+                color: .7, .7, .7, 1
 """
 
 SKIP_DIRS = {"android", "data", "obb", "cache", "lost.dir"}
@@ -135,12 +136,14 @@ def human(n):
 
 class DocReaderApp(App):
     font_sp = NumericProperty(16)
+    BATCH = 6          # sections added per lazy-load step
 
     def build(self):
         self.title = "DocReader"
         self.files = []       # list of (path, size, mtime)
-        self.pages = []
-        self.page = 0
+        self.chunks = []
+        self.next_i = 0
+        self._busy = False
         Window.bind(on_keyboard=self._on_key)
         return Builder.load_string(KV)
 
@@ -229,8 +232,9 @@ class DocReaderApp(App):
     def open_file(self, path):
         ids = self.root.ids
         ids.title.text = os.path.basename(path)
-        ids.body.text = "Loading..."
-        ids.pageinfo.text = ""
+        ids.content.clear_widgets()
+        ids.pageinfo.text = "Loading..."
+        self.chunks, self.next_i = [], 0
         self.root.current = "reader"
         threading.Thread(target=self._load, args=(path,), daemon=True).start()
 
@@ -239,27 +243,46 @@ class DocReaderApp(App):
             text = readers.extract(path)
         except Exception as e:
             text = "Could not open file:\n%s" % e
-        pages = readers.paginate(text)
-        Clock.schedule_once(lambda dt: self._show(pages))
+        chunks = readers.paginate(text, 1200)
+        Clock.schedule_once(lambda dt: self._show(chunks))
 
-    def _show(self, pages):
-        self.pages, self.page = pages, 0
-        self._render()
-
-    def _render(self):
+    def _show(self, chunks):
         ids = self.root.ids
-        ids.body.text = self.pages[self.page]
-        ids.pageinfo.text = "%d / %d" % (self.page + 1, len(self.pages))
+        self.chunks, self.next_i, self._busy = chunks, 0, False
+        ids.content.clear_widgets()
+        self._add_chunks(self.BATCH * 2)
         ids.scroll.scroll_y = 1
 
-    def turn(self, d):
-        n = self.page + d
-        if 0 <= n < len(self.pages):
-            self.page = n
-            self._render()
+    def _add_chunks(self, n):
+        box = self.root.ids.content
+        for _ in range(n):
+            if self.next_i >= len(self.chunks):
+                break
+            box.add_widget(Factory.ChunkLabel(text=self.chunks[self.next_i]))
+            self.next_i += 1
+        self.root.ids.pageinfo.text = "%d%% loaded" % (
+            100 * self.next_i // max(len(self.chunks), 1))
+
+    def maybe_more(self):
+        """Append the next batch of sections when the user nears the bottom."""
+        sv, box = self.root.ids.scroll, self.root.ids.content
+        if self._busy or self.next_i >= len(self.chunks) or sv.scroll_y > 0.25:
+            return
+        self._busy = True
+        dist_top = (1 - sv.scroll_y) * max(box.height - sv.height, 0)
+        self._add_chunks(self.BATCH)
+        Clock.schedule_once(lambda dt: self._restore(dist_top), 0.05)
+
+    def _restore(self, dist_top):
+        """Keep the reading position steady after content was appended."""
+        sv, box = self.root.ids.scroll, self.root.ids.content
+        extra = box.height - sv.height
+        if extra > 0:
+            sv.scroll_y = max(0.0, min(1.0, 1 - dist_top / extra))
+        self._busy = False
 
     def zoom(self, d):
-        self.font_sp = max(10, min(40, self.font_sp + d))
+        self.font_sp = max(10, min(30, self.font_sp + d))
 
     def back(self):
         self.root.current = "list"
