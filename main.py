@@ -487,7 +487,7 @@ class DocReaderApp(App):
                 out = doc.render(i, wpx, self.cache_dir)
             except Exception as e:
                 print("page render failed:", i, e)
-                err = "Render error p%d: %s" % (i + 1, str(e)[:120])
+                err = "Render error p%d: %s" % (i + 1, str(e)[:300])
         Clock.schedule_once(lambda dt: self._page_ready(i, out, gen, err))
 
     def _page_ready(self, i, out, gen, err=""):

@@ -58,13 +58,7 @@ class PdfDoc:
             try:
                 pw, ph = float(page.getWidth()), float(page.getHeight())
                 h = max(1, int(width_px * ph / pw))
-                bmp = j["Bitmap"].createBitmap(width_px, h, j["Config"].ARGB_8888)
-                bmp.eraseColor(-1)  # opaque white (0xFFFFFFFF)
-                # Without a matrix Android draws the page at 72 dpi in the top-left corner,
-                # so scale it to fill the whole bitmap.
-                m = j["Matrix"]()
-                m.setScale(float(width_px) / pw, float(h) / ph)
-                page.render(bmp, None, m, 1)  # RENDER_MODE_FOR_DISPLAY
+                bmp = self._draw(page, pw, ph, width_px, h)
                 os.makedirs(cache_dir, exist_ok=True)
                 fos = j["FOS"](out_path)
                 try:
@@ -75,6 +69,54 @@ class PdfDoc:
             finally:
                 page.close()
         return out_path
+
+    def _draw(self, page, pw, ph, width_px, h):
+        """Render a page into a bitmap of width_px x h, trying several strategies.
+
+        Some Android versions reject the (null clip + Matrix) call with an
+        IllegalArgumentException, so fall back to a plain 72-dpi render that is
+        scaled up afterwards.
+        """
+        j = self._j
+        errors = []
+        # 1) scaled via Matrix, explicit full-size clip rect
+        try:
+            Rect = self._rect_cls()
+            bmp = j["Bitmap"].createBitmap(width_px, h, j["Config"].ARGB_8888)
+            bmp.eraseColor(-1)
+            m = j["Matrix"]()
+            m.setScale(float(width_px) / pw, float(h) / ph)
+            page.render(bmp, Rect(0, 0, width_px, h), m, 1)
+            return bmp
+        except Exception as e:
+            errors.append("A:" + str(e))
+        # 2) scaled via Matrix, no clip
+        try:
+            bmp = j["Bitmap"].createBitmap(width_px, h, j["Config"].ARGB_8888)
+            bmp.eraseColor(-1)
+            m = j["Matrix"]()
+            m.setScale(float(width_px) / pw, float(h) / ph)
+            page.render(bmp, None, m, 1)
+            return bmp
+        except Exception as e:
+            errors.append("B:" + str(e))
+        # 3) native-size render (no transform), then scale the bitmap up
+        try:
+            bw, bh = max(1, int(pw)), max(1, int(ph))
+            small = j["Bitmap"].createBitmap(bw, bh, j["Config"].ARGB_8888)
+            small.eraseColor(-1)
+            page.render(small, None, None, 1)
+            big = j["Bitmap"].createScaledBitmap(small, width_px, h, True)
+            small.recycle()
+            return big
+        except Exception as e:
+            errors.append("C:" + str(e))
+        raise RuntimeError(" | ".join(errors))
+
+    @staticmethod
+    def _rect_cls():
+        from jnius import autoclass
+        return autoclass("android.graphics.Rect")
 
     def close(self):
         with self._lock:
