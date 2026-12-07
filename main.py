@@ -180,7 +180,7 @@ ScreenManager:
                         orientation: 'vertical'
                         padding: 0, dp(4), 0, dp(16)
                 Label:
-                    text: 'No documents to show\nAllow file access, then tap Rescan'
+                    text: 'No documents to show\\nAllow file access, then tap Rescan'
                     halign: 'center'
                     color: T.MUTED
                     font_size: sp(14)
