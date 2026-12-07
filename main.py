@@ -10,30 +10,80 @@ from kivy.core.window import Window
 from kivy.factory import Factory
 from kivy.lang import Builder
 from kivy.metrics import dp
-from kivy.properties import NumericProperty, StringProperty
-from kivy.uix.button import Button
+from kivy.properties import ListProperty, NumericProperty, StringProperty
+from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.scatter import Scatter
 from kivy.utils import escape_markup, platform
 
 import blocks
 import readers
+import theme
 
 KV = """
 #:import dp kivy.metrics.dp
 #:import sp kivy.metrics.sp
 #:import NoTransition kivy.uix.screenmanager.NoTransition
+#:import T theme
 
 <FileRow>:
+    orientation: 'horizontal'
     size_hint_y: None
-    height: dp(64)
-    markup: True
-    halign: 'left'
-    valign: 'middle'
-    text_size: self.width - dp(24), self.height
-    background_normal: ''
-    background_color: .13, .14, .17, 1
+    height: dp(80)
+    padding: dp(28), dp(12)
+    spacing: dp(14)
+    canvas.before:
+        Color:
+            rgba: T.SURFACE_HI if self.state == 'down' else T.SURFACE
+        RoundedRectangle:
+            pos: self.x + dp(14), self.y + dp(4)
+            size: self.width - dp(28), self.height - dp(8)
+            radius: [dp(16)]
     on_release: app.open_file(self.path)
+    Label:
+        text: root.ext
+        bold: True
+        font_size: sp(11)
+        color: root.badge
+        size_hint: None, None
+        size: dp(46), dp(46)
+        pos_hint: {'center_y': .5}
+        canvas.before:
+            Color:
+                rgba: root.badge[0], root.badge[1], root.badge[2], .16
+            RoundedRectangle:
+                pos: self.pos
+                size: self.size
+                radius: [dp(12)]
+    BoxLayout:
+        orientation: 'vertical'
+        spacing: dp(2)
+        Label:
+            text: root.name
+            bold: True
+            font_size: sp(15)
+            color: T.TEXT
+            text_size: self.size
+            halign: 'left'
+            valign: 'bottom'
+            shorten: True
+            shorten_from: 'right'
+        Label:
+            text: root.meta
+            font_size: sp(12)
+            color: T.MUTED
+            text_size: self.size
+            halign: 'left'
+            valign: 'top'
+            shorten: True
+            shorten_from: 'right'
+    Label:
+        text: '\u203a'
+        font_size: sp(24)
+        color: T.MUTED
+        size_hint_x: None
+        width: dp(14)
 
 <ChunkLabel@Label>:
     size_hint_y: None
@@ -42,11 +92,18 @@ KV = """
     halign: 'left'
     valign: 'top'
     font_size: sp(app.font_sp)
+    line_height: 1.3
+    color: T.TEXT
 
 <HeadingLabel@ChunkLabel>:
     bold: True
-    font_size: sp(app.font_sp * 1.25)
-    color: .75, .87, 1, 1
+    font_size: sp(app.font_sp * 1.3)
+    color: T.ACCENT_SOFT
+
+<BarBtn@FlatBtn>:
+    size_hint: None, None
+    size: dp(46), dp(42)
+    pos_hint: {'center_y': .5}
 
 ScreenManager:
     transition: NoTransition()
@@ -55,37 +112,80 @@ ScreenManager:
         BoxLayout:
             orientation: 'vertical'
             padding: 0, app.inset_top, 0, app.inset_bottom
-            BoxLayout:
+            Label:
+                text: 'Documents'
+                bold: True
+                font_size: sp(28)
+                color: T.TEXT
                 size_hint_y: None
-                height: dp(52)
-                padding: dp(6)
-                spacing: dp(6)
-                TextInput:
-                    id: search
-                    hint_text: 'Search documents'
-                    multiline: False
-                    on_text: app.apply_filter(self.text)
-                Button:
-                    text: 'Rescan'
-                    size_hint_x: None
-                    width: dp(80)
-                    on_release: app.scan()
+                height: dp(60)
+                padding_x: dp(22)
+                text_size: self.size
+                halign: 'left'
+                valign: 'bottom'
             Label:
                 id: status
                 size_hint_y: None
                 height: dp(24)
-                font_size: '12sp'
-                color: .7, .7, .7, 1
-            RecycleView:
-                id: rv
-                viewclass: 'FileRow'
-                RecycleBoxLayout:
-                    default_size: None, dp(64)
-                    default_size_hint: 1, None
-                    size_hint_y: None
-                    height: self.minimum_height
-                    orientation: 'vertical'
-                    spacing: dp(2)
+                font_size: sp(12)
+                color: T.MUTED
+                padding_x: dp(22)
+                text_size: self.size
+                halign: 'left'
+                valign: 'middle'
+            BoxLayout:
+                size_hint_y: None
+                height: dp(64)
+                padding: dp(16), dp(8)
+                spacing: dp(10)
+                BoxLayout:
+                    canvas.before:
+                        Color:
+                            rgba: T.SURFACE
+                        RoundedRectangle:
+                            pos: self.pos
+                            size: self.size
+                            radius: [dp(16)]
+                    TextInput:
+                        id: search
+                        hint_text: 'Search documents'
+                        multiline: False
+                        background_normal: ''
+                        background_active: ''
+                        background_color: 0, 0, 0, 0
+                        foreground_color: T.TEXT
+                        hint_text_color: T.MUTED
+                        cursor_color: T.ACCENT
+                        selection_color: .42, .52, 1, .35
+                        font_size: sp(15)
+                        padding: dp(16), max((self.height - self.line_height) / 2, 0)
+                        on_text: app.apply_filter(self.text)
+                FlatBtn:
+                    text: 'Rescan'
+                    size_hint_x: None
+                    width: dp(80)
+                    on_release: app.scan()
+            FloatLayout:
+                RecycleView:
+                    id: rv
+                    viewclass: 'FileRow'
+                    bar_width: dp(3)
+                    bar_color: .42, .52, 1, .6
+                    bar_inactive_color: .42, .52, 1, .2
+                    RecycleBoxLayout:
+                        default_size: None, dp(80)
+                        default_size_hint: 1, None
+                        size_hint_y: None
+                        height: self.minimum_height
+                        orientation: 'vertical'
+                        padding: 0, dp(4), 0, dp(16)
+                Label:
+                    text: 'No documents to show\nAllow file access, then tap Rescan'
+                    halign: 'center'
+                    color: T.MUTED
+                    font_size: sp(14)
+                    opacity: 1 if len(rv.data) == 0 else 0
+                    pos_hint: {'center_x': .5, 'center_y': .5}
     Screen:
         name: 'reader'
         BoxLayout:
@@ -93,40 +193,57 @@ ScreenManager:
             padding: 0, app.inset_top, 0, app.inset_bottom
             BoxLayout:
                 size_hint_y: None
-                height: dp(48)
-                Button:
-                    text: '< Back'
-                    size_hint_x: None
-                    width: dp(80)
+                height: dp(60)
+                padding: dp(10), dp(9)
+                spacing: dp(8)
+                BarBtn:
+                    text: '\u2039'
+                    font_size: sp(26)
                     on_release: app.back()
                 Label:
                     id: title
+                    bold: True
+                    font_size: sp(16)
+                    color: T.TEXT
                     shorten: True
                     shorten_from: 'right'
-                    text_size: self.width - dp(12), None
+                    text_size: self.width - dp(8), self.height
                     halign: 'left'
-                Button:
+                    valign: 'middle'
+                BarBtn:
                     id: mode_btn
                     text: ''
-                    size_hint_x: None
+                    size_hint: None, None
                     width: 0
                     opacity: 1 if self.width > 0 else 0
                     disabled: self.width <= 0
                     on_release: app.toggle_pdf_mode()
-                Button:
+                BarBtn:
                     text: 'A-'
-                    size_hint_x: None
-                    width: dp(48)
                     on_release: app.zoom(-2)
-                Button:
+                BarBtn:
                     text: 'A+'
-                    size_hint_x: None
-                    width: dp(48)
                     on_release: app.zoom(2)
+            Widget:
+                size_hint_y: None
+                height: dp(2)
+                canvas:
+                    Color:
+                        rgba: T.SURFACE2
+                    Rectangle:
+                        pos: self.pos
+                        size: self.size
+                    Color:
+                        rgba: T.ACCENT
+                    Rectangle:
+                        pos: self.pos
+                        size: self.width * app.progress, self.height
             ScrollView:
                 id: scroll
                 do_scroll_x: False
-                bar_width: dp(6)
+                bar_width: dp(4)
+                bar_color: .42, .52, 1, .7
+                bar_inactive_color: .42, .52, 1, .2
                 scroll_type: ['bars', 'content']
                 on_scroll_y: app.maybe_more()
                 BoxLayout:
@@ -134,33 +251,54 @@ ScreenManager:
                     orientation: 'vertical'
                     size_hint_y: None
                     height: self.minimum_height
-                    padding: dp(12)
-                    spacing: dp(8)
+                    padding: dp(20), dp(16)
+                    spacing: dp(12)
             Label:
                 id: pageinfo
                 size_hint_y: None
-                height: dp(24)
-                font_size: '12sp'
-                color: .7, .7, .7, 1
+                height: dp(30)
+                font_size: sp(12)
+                color: T.MUTED
     Screen:
         name: 'viewer'
         BoxLayout:
             orientation: 'vertical'
             padding: 0, app.inset_top, 0, app.inset_bottom
-            Button:
-                text: '< Back'
+            BoxLayout:
                 size_hint_y: None
-                height: dp(48)
-                on_release: app.close_viewer()
+                height: dp(60)
+                padding: dp(10), dp(9)
+                spacing: dp(8)
+                BarBtn:
+                    text: '\u2039'
+                    font_size: sp(26)
+                    on_release: app.close_viewer()
+                Label:
+                    text: 'Pinch to zoom'
+                    color: T.MUTED
+                    font_size: sp(13)
+                    text_size: self.size
+                    halign: 'left'
+                    valign: 'middle'
             FloatLayout:
                 id: vbox
+                canvas.before:
+                    Color:
+                        rgba: 0, 0, 0, 1
+                    Rectangle:
+                        pos: self.pos
+                        size: self.size
 """
 
 SKIP_DIRS = {"android", "data", "obb", "cache", "lost.dir"}
 
 
-class FileRow(Button):
+class FileRow(ButtonBehavior, BoxLayout):
     path = StringProperty("")
+    name = StringProperty("")
+    meta = StringProperty("")
+    ext = StringProperty("")
+    badge = ListProperty([.7, .6, 1, 1])
 
 
 def human(n):
@@ -176,6 +314,7 @@ class DocReaderApp(App):
     inset_top = NumericProperty(0)      # status bar height (edge-to-edge)
     inset_bottom = NumericProperty(0)   # navigation bar height
     err_text = StringProperty("")
+    progress = NumericProperty(0)       # reading progress 0..1
     BATCH = 6  # content blocks added per lazy-load step
 
     def build(self):
@@ -198,6 +337,7 @@ class DocReaderApp(App):
         self.cache_dir = os.path.join(self.user_data_dir, "cache")
         shutil.rmtree(self.cache_dir, ignore_errors=True)
         os.makedirs(self.cache_dir, exist_ok=True)
+        Window.clearcolor = theme.BG
         Window.bind(on_keyboard=self._on_key)
         return Builder.load_string(KV)
 
@@ -294,12 +434,14 @@ class DocReaderApp(App):
             ext = os.path.splitext(name)[1][1:].upper()
             rows.append({
                 "path": p,
-                "text": "%s\n[size=12sp][color=999999]%s  |  %s  |  %s[/color][/size]" % (
-                    escape_markup(name), ext, human(size),
-                    escape_markup(os.path.basename(os.path.dirname(p)))),
+                "name": name,
+                "ext": ext,
+                "badge": theme.badge_color(ext),
+                "meta": "%s  \u00b7  %s" % (
+                    human(size), os.path.basename(os.path.dirname(p))),
             })
         self.root.ids.rv.data = rows
-        self.root.ids.status.text = "%d document(s)" % len(rows)
+        self.root.ids.status.text = "%d document%s" % (len(rows), "" if len(rows) == 1 else "s")
 
     # ---------------- reader: common ----------------
     def _reset_reader(self, name):
@@ -310,6 +452,7 @@ class DocReaderApp(App):
         self._text_layout()
         ids.title.text = name
         ids.pageinfo.text = "Loading..."
+        self.progress = 0
         ids.mode_btn.width = 0
         self.chunks, self.next_i, self._busy = [], 0, False
         self.pdf_mode = None
@@ -389,8 +532,8 @@ class DocReaderApp(App):
             kind, val = self.chunks[self.next_i]
             box.add_widget(self._make_widget(kind, val))
             self.next_i += 1
-        self.root.ids.pageinfo.text = "%d%% loaded" % (
-            100 * self.next_i // max(len(self.chunks), 1))
+        self.progress = self.next_i / float(max(len(self.chunks), 1))
+        self.root.ids.pageinfo.text = "%d%% loaded" % (100 * self.next_i // max(len(self.chunks), 1))
 
     def maybe_more(self):
         """Text mode: append the next batch near the bottom. Page mode: load visible pages."""
@@ -474,6 +617,7 @@ class DocReaderApp(App):
             self.root.ids.pageinfo.text = self.err_text
         elif first is not None:
             self.root.ids.pageinfo.text = "Page %d / %d" % (first + 1, len(self.slots))
+            self.progress = (first + 1) / float(len(self.slots))
         for i in sorted(want):
             if i not in self.loading and i not in self.failed and self.slots[i].texture is None:
                 self.loading.add(i)

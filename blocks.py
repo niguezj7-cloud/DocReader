@@ -13,16 +13,38 @@ from kivy.uix.label import Label
 from kivy.uix.widget import Widget
 
 import readers
+import theme
+from kivy.factory import Factory
+from kivy.graphics import RoundedRectangle
 
 Builder.load_string("""
 #:import dp kivy.metrics.dp
 #:import sp kivy.metrics.sp
+#:import T theme
+
+<FlatBtn@Button>:
+    background_normal: ''
+    background_down: ''
+    background_disabled_normal: ''
+    background_color: 0, 0, 0, 0
+    color: T.TEXT
+    bold: True
+    font_size: sp(13)
+    canvas.before:
+        Color:
+            rgba: T.SURFACE_HI if self.state == 'down' else T.SURFACE2
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12)]
 
 <Cell>:
     text_size: self.width - dp(8), None
     halign: 'left'
     valign: 'middle'
     font_size: sp(app.font_sp * 0.85)
+    color: T.TEXT
+    padding: dp(4), dp(2)
     canvas.before:
         Color:
             rgba: self.bg
@@ -30,13 +52,13 @@ Builder.load_string("""
             pos: self.pos
             size: self.size
         Color:
-            rgba: .40, .43, .50, 1
+            rgba: T.BORDER
         Line:
             rectangle: self.x, self.y, self.width, self.height
             width: 0.8
 """)
 
-CARD = (.12, .13, .16, 1)
+CARD = theme.SURFACE
 PALETTE = [(.30, .62, .95), (.95, .55, .25), (.35, .80, .50), (.90, .35, .45),
            (.65, .50, .90), (.95, .80, .30), (.30, .80, .85), (.70, .70, .70)]
 
@@ -172,9 +194,9 @@ class TableBlock(BoxLayout):
                 if len(txt) > 400:
                     txt = txt[:400] + "..."
                 if ri == 0:
-                    bg = [.20, .30, .45, 1]
+                    bg = list(theme.ACCENT_DIM)
                 else:
-                    bg = [.16, .18, .22, 1] if ri % 2 else [.13, .15, .19, 1]
+                    bg = list(theme.SURFACE2) if ri % 2 else list(theme.SURFACE)
                 tr.add_cell(Cell(text=txt, bold=(ri == 0), bg=bg,
                                  size_hint_x=weights[ci] / total))
             self.add_widget(tr)
@@ -287,7 +309,7 @@ class ChartWidget(Widget):
         d = self.data
         with self.canvas:
             Color(*CARD)
-            Rectangle(pos=self.pos, size=self.size)
+            RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(14)])
             x0, x1 = self.x + dp(8), self.right - dp(8)
             top, bottom = self.top - dp(8), self.y + dp(8)
             if d.get("title"):
@@ -520,8 +542,8 @@ class ChartBlock(BoxLayout):
         self.showing_chart = drawable
         self.btn = None
         if drawable:
-            self.btn = Button(text="Show data table", size_hint_y=None, height=dp(34),
-                              font_size=sp(12))
+            self.btn = Factory.FlatBtn(text="Show data table", size_hint_y=None, height=dp(38),
+                                       font_size=sp(12))
             self.btn.bind(on_release=self.toggle)
             self.add_widget(self.btn)
         self._render()
