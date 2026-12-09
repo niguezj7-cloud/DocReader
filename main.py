@@ -10,7 +10,7 @@ from kivy.core.window import Window
 from kivy.factory import Factory
 from kivy.lang import Builder
 from kivy.metrics import dp
-from kivy.properties import ListProperty, NumericProperty, StringProperty
+from kivy.properties import BooleanProperty, ListProperty, NumericProperty, StringProperty
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
@@ -20,6 +20,8 @@ from kivy.utils import escape_markup, platform
 import blocks
 import readers
 import theme
+import slides
+import slideui
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -260,6 +262,78 @@ ScreenManager:
                 font_size: sp(12)
                 color: T.MUTED
     Screen:
+        name: 'slides'
+        BoxLayout:
+            orientation: 'vertical'
+            padding: 0, app.inset_top, 0, app.inset_bottom
+            BoxLayout:
+                size_hint_y: None
+                height: dp(60)
+                padding: dp(10), dp(9)
+                spacing: dp(8)
+                BarBtn:
+                    text: '\u2039'
+                    font_size: sp(26)
+                    on_release: app.slides_back()
+                Label:
+                    id: sl_title
+                    bold: True
+                    font_size: sp(16)
+                    color: T.TEXT
+                    shorten: True
+                    shorten_from: 'right'
+                    text_size: self.width - dp(8), self.height
+                    halign: 'left'
+                    valign: 'middle'
+                BarBtn:
+                    text: 'Text'
+                    width: dp(58)
+                    on_release: app.open_file(app.cur_path, True)
+                BarBtn:
+                    text: 'Save'
+                    width: dp(62)
+                    disabled: not app.sl_dirty
+                    disabled_color: T.MUTED
+                    color: T.ACCENT_SOFT
+                    on_release: app.save_slides()
+            SlidePreview:
+                id: sl_prev
+            Label:
+                id: sl_msg
+                text: 'Swipe to change slide  \u00b7  tap text to edit'
+                size_hint_y: None
+                height: dp(24)
+                font_size: sp(12)
+                color: T.MUTED
+            BoxLayout:
+                size_hint_y: None
+                height: dp(50)
+                padding: dp(16), dp(4)
+                spacing: dp(10)
+                FlatBtn:
+                    text: '\u2039 Prev'
+                    on_release: app.show_slide(app.sl_i - 1)
+                Label:
+                    id: sl_count
+                    color: T.TEXT
+                    font_size: sp(14)
+                FlatBtn:
+                    text: 'Next \u203a'
+                    on_release: app.show_slide(app.sl_i + 1)
+            ScrollView:
+                id: sl_sv
+                size_hint_y: None
+                height: dp(100)
+                do_scroll_y: False
+                bar_width: dp(3)
+                bar_color: .42, .52, 1, .6
+                BoxLayout:
+                    id: sl_strip
+                    size_hint_x: None
+                    width: self.minimum_width
+                    padding: dp(12), dp(12)
+                    spacing: dp(10)
+    Screen:
         name: 'viewer'
         BoxLayout:
             orientation: 'vertical'
@@ -293,6 +367,13 @@ ScreenManager:
 SKIP_DIRS = {"android", "data", "obb", "cache", "lost.dir"}
 
 
+from kivy.graphics import Color, RoundedRectangle
+from kivy.metrics import dp, sp
+from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
+from kivy.uix.textinput import TextInput
+
+
 class FileRow(ButtonBehavior, BoxLayout):
     path = StringProperty("")
     name = StringProperty("")
@@ -314,6 +395,8 @@ class DocReaderApp(App):
     inset_top = NumericProperty(0)      # status bar height (edge-to-edge)
     inset_bottom = NumericProperty(0)   # navigation bar height
     err_text = StringProperty("")
+    sl_dirty = BooleanProperty(False)
+    sl_i = NumericProperty(0)
     progress = NumericProperty(0)       # reading progress 0..1
     BATCH = 6  # content blocks added per lazy-load step
 
@@ -483,7 +566,9 @@ class DocReaderApp(App):
                 pass
             self.pdf = None
 
-    def open_file(self, path):
+    def open_file(self, path, text=False):
+        if path.lower().endswith(".pptx") and not text:
+            return self.open_slides(path)
         self._reset_reader(os.path.basename(path))
         self.cur_path = path
         self.pdf_zoom = 1.0
@@ -736,6 +821,145 @@ class DocReaderApp(App):
             return
         self.font_sp = max(10, min(30, self.font_sp + d))
 
+    # ---------------- slides (pptx preview + edit) ----------------
+    dlg = None
+
+    def _dialog(self, title, body, buttons, h=dp(320)):
+        dlg = ModalView(size_hint=(.92, None), height=h, pos_hint={"top": .96}, auto_dismiss=False,
+                        background="", background_color=(0, 0, 0, 0))
+        card = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(12))
+        with card.canvas.before:
+            Color(*theme.SURFACE)
+            rr = RoundedRectangle(radius=[dp(20)])
+        card.bind(pos=lambda w, v: setattr(rr, "pos", v), size=lambda w, v: setattr(rr, "size", v))
+        t = Label(text=title, bold=True, font_size=sp(17), color=theme.TEXT, size_hint_y=None, height=dp(28),
+                  halign="left")
+        t.bind(size=lambda w, s: setattr(w, "text_size", s))
+        card.add_widget(t)
+        card.add_widget(body)
+        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(10))
+        for label, cb in buttons:
+            b = Factory.FlatBtn(text=label)
+            b.bind(on_release=lambda *a, cb=cb: (dlg.dismiss(), cb() if cb else None))
+            row.add_widget(b)
+        card.add_widget(row)
+        dlg.add_widget(card)
+        self.dlg = dlg
+        dlg.open()
+        return dlg
+
+    def open_slides(self, path):
+        self.gen += 1
+        gen = self.gen
+        self.cur_path, self.deck, self.sl_i, self.sl_dirty, self.sl_out, self.thumbs = path, None, 0, False, None, []
+        ids = self.root.ids
+        ids.sl_title.text = os.path.basename(path)
+        ids.sl_strip.clear_widgets()
+        ids.sl_prev.clear()
+        ids.sl_count.text = "Loading..."
+        self.root.current = "slides"
+
+        def work():
+            try:
+                deck, err = slides.load(path, self.cache_dir), None
+            except Exception as e:
+                deck, err = None, str(e)
+            Clock.schedule_once(lambda dt: self._slides_ready(deck, err, gen))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _slides_ready(self, deck, err, gen):
+        if gen != self.gen:
+            return
+        ids = self.root.ids
+        if err or not deck["slides"]:
+            ids.sl_count.text = "Could not open slides: %s" % (err or "empty")
+            return
+        self.deck = deck
+        r = deck["w"] / float(deck["h"])
+        ids.sl_prev.ratio = r
+        ids.sl_prev.on_swipe = lambda d: self.show_slide(self.sl_i + d)
+        for i in range(len(deck["slides"])):
+            t = slideui.Thumb(i, r, self.show_slide)
+            ids.sl_strip.add_widget(t)
+            self.thumbs.append(t)
+        self.show_slide(0)
+        self._fill_thumbs(0, gen)
+
+    def _fill_thumbs(self, i, gen):
+        if gen != self.gen or i >= len(self.thumbs):
+            return
+        for t in self.thumbs[i:i + 3]:
+            t.fill(self.deck, self.deck["slides"][t.index])
+        Clock.schedule_once(lambda dt: self._fill_thumbs(i + 3, gen), 0.03)
+
+    def show_slide(self, i):
+        if not self.deck:
+            return
+        i = max(0, min(len(self.deck["slides"]) - 1, int(i)))
+        self.sl_i = i
+        ids = self.root.ids
+        ids.sl_prev.show(self.deck, self.deck["slides"][i], self.edit_shape)
+        ids.sl_count.text = "%d / %d" % (i + 1, len(self.deck["slides"]))
+        for t in self.thumbs:
+            t.selected = t.index == i
+        try:
+            ids.sl_sv.scroll_to(self.thumbs[i], padding=dp(40), animate=False)
+        except Exception:
+            pass
+
+    def edit_shape(self, shape):
+        text = "\n".join("".join(r[0] for r in p["runs"]) for p in shape["paras"])
+        ti = TextInput(text=text, multiline=True, background_normal="", background_active="",
+                       background_color=theme.SURFACE2, foreground_color=theme.TEXT,
+                       cursor_color=theme.ACCENT, padding=[dp(12)] * 4, font_size=sp(16))
+
+        def ok():
+            i = self.sl_i
+            slides.set_text(self.deck["slides"][i], shape, ti.text)
+            self.sl_dirty = True
+            self.show_slide(i)
+            self.thumbs[i].fill(self.deck, self.deck["slides"][i])
+        self._dialog("Edit text", ti, [("Cancel", None), ("Apply", ok)])
+        Clock.schedule_once(lambda dt: setattr(ti, "focus", True), .25)
+
+    def save_slides(self, then=None):
+        base, ext = os.path.splitext(self.cur_path)
+        out = self.sl_out or (base + " (edited)" + ext)
+        ids = self.root.ids
+        ids.sl_msg.text = "Saving..."
+
+        def work():
+            try:
+                slides.save(self.deck, self.cur_path, out)
+                err = None
+            except Exception as e:
+                err = str(e)
+            Clock.schedule_once(lambda dt: done(err))
+
+        def done(err):
+            if err:
+                ids.sl_msg.text = "Save failed: %s" % err
+                return
+            self.sl_out, self.sl_dirty = out, False
+            ids.sl_msg.text = "Saved a copy: %s" % os.path.basename(out)
+            if then:
+                then()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _slides_close(self):
+        self.gen += 1
+        self.deck, self.thumbs = None, []
+        self.root.ids.sl_strip.clear_widgets()
+        self.root.ids.sl_prev.clear()
+        self.root.current = "list"
+
+    def slides_back(self):
+        if not self.sl_dirty:
+            return self._slides_close()
+        self._dialog("Unsaved changes", Label(text="Save an edited copy before leaving?", color=theme.MUTED),
+                     [("Discard", self._slides_close), ("Cancel", None),
+                      ("Save", lambda: self.save_slides(self._slides_close))], h=dp(190))
+
     def back(self):
         self.gen += 1
         self._close_pdf()
@@ -748,6 +972,11 @@ class DocReaderApp(App):
         if key == 27:  # Android back button
             if self.root.current == "viewer":
                 self.close_viewer()
+                return True
+            if getattr(self.dlg, "_is_open", False):
+                return True
+            if self.root.current == "slides":
+                self.slides_back()
                 return True
             if self.root.current == "reader":
                 self.back()
