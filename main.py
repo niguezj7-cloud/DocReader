@@ -298,9 +298,21 @@ ScreenManager:
                     on_release: app.save_slides()
             SlidePreview:
                 id: sl_prev
+                size_hint_y: None
+                height: self.width / self.ratio + dp(16)
+            ScrollView:
+                bar_width: dp(3)
+                bar_color: .42, .52, 1, .6
+                BoxLayout:
+                    id: sl_olbox
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: self.minimum_height
+                    padding: dp(12), dp(4), dp(12), dp(8)
+                    spacing: dp(8)
             Label:
                 id: sl_msg
-                text: 'Swipe to change slide  \u00b7  tap text to edit'
+                text: 'Swipe slide to change  \u00b7  tap text below or on slide to edit'
                 size_hint_y: None
                 height: dp(24)
                 font_size: sp(12)
@@ -900,6 +912,13 @@ class DocReaderApp(App):
         ids = self.root.ids
         ids.sl_prev.show(self.deck, self.deck["slides"][i], self.edit_shape)
         ids.sl_count.text = "%d / %d" % (i + 1, len(self.deck["slides"]))
+        ids.sl_olbox.clear_widgets()
+        for sh in self.deck["slides"][i]["shapes"]:
+            txt = "\n".join("".join(r[0] for r in p["runs"]) for p in sh["paras"]).strip()
+            if sh["editable"] and txt:
+                row = slideui.OutlineRow(txt)
+                row.bind(on_release=lambda w, sh=sh: self.edit_shape(sh))
+                ids.sl_olbox.add_widget(row)
         for t in self.thumbs:
             t.selected = t.index == i
         try:

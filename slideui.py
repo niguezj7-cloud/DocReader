@@ -1,6 +1,6 @@
 """Kivy widgets: slide preview (real geometry), filmstrip thumbnails, tap-to-edit text."""
 from kivy.clock import Clock
-from kivy.graphics import Color, Line, Rectangle
+from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.metrics import dp, sp
 from kivy.properties import BooleanProperty, NumericProperty
 from kivy.uix.anchorlayout import AnchorLayout
@@ -46,21 +46,42 @@ class TextW(Label):
                 self._b = Line(rectangle=(0, 0, 1, 1), width=1)
         if view.on_edit and s["editable"]:
             with self.canvas.after:
-                Color(*theme.ACCENT[:3], .5)
-                self._o = Line(rectangle=(0, 0, 1, 1), width=dp(1))
+                Color(*theme.ACCENT[:3], .28)
+                self._o = Line(rectangle=(0, 0, 1, 1), width=dp(.8))
+        self._trig = Clock.create_trigger(self._fit, -1)
         self.bind(pos=self._sync, size=self._sync)
 
     def _sync(self, *a):
-        self.text_size = self.size
         if self.s["fill"]:
             self._r.pos, self._r.size = self.pos, self.size
         for n in ("_b", "_o"):
             if hasattr(self, n):
                 getattr(self, n).rectangle = (*self.pos, *self.size)
+        self._trig()
 
     def refresh(self, scale):
         self.scale = scale
-        l, t, r, b = [v / 12700. * scale for v in self.s["pad"]]
+        self._trig()
+
+    def _fit(self, *a):
+        """Shrink text until it fits the box (like PowerPoint's autofit)."""
+        if self.width < 2 or self.height < 2:
+            return
+        f = 1.
+        if self.s["paras"]:
+            self.text_size = (self.width, None)
+            for _ in range(6):
+                self._render(f)
+                self.texture_update()
+                h = self.texture_size[1]
+                if h <= self.height + 1 or f <= .35:
+                    break
+                f = max(.35, f * max(.5, min(.97, (self.height / h) ** .5 * .98)))
+        self.text_size = self.size
+
+    def _render(self, f):
+        scale = self.scale * f
+        l, t, r, b = [v / 12700. * self.scale for v in self.s["pad"]]
         self.padding = [l, t, r, b]
         lines = []
         for p in self.s["paras"]:
@@ -132,7 +153,7 @@ class SlidePreview(AnchorLayout):
 
     def _fit(self, *a):
         if self.view:
-            w = max(min(self.width - dp(24), (self.height - dp(16)) * self.ratio), 1)
+            w = max(self.width - dp(16), 1)
             self.view.size = (w, w / self.ratio)
 
     def on_touch_down(self, touch):
@@ -181,3 +202,20 @@ class Thumb(ButtonBehavior, FloatLayout):
 
     def on_release(self):
         self._pick(self.index)
+
+
+class OutlineRow(ButtonBehavior, Label):
+    """Full, readable text of one shape; tap to edit."""
+
+    def __init__(self, text, **kw):
+        super().__init__(text=text, color=theme.TEXT, font_size=sp(14), halign="left", valign="middle",
+                         size_hint_y=None, padding=(dp(14), dp(10)), **kw)
+        with self.canvas.before:
+            self._c = Color(*theme.SURFACE)
+            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(14)])
+        self.bind(pos=self._s, size=self._s, state=self._s, width=lambda *a: setattr(self, "text_size", (self.width, None)),
+                  texture_size=lambda *a: setattr(self, "height", self.texture_size[1] + dp(4)))
+
+    def _s(self, *a):
+        self._r.pos, self._r.size = self.pos, self.size
+        self._c.rgba = theme.SURFACE_HI if self.state == "down" else theme.SURFACE

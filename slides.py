@@ -132,7 +132,7 @@ def _paras(tb, ctx, idx, dsz, dclr, k, bul):
         for r in p:
             if r.tag in (A + "r", A + "fld"):
                 t = r.find(A + "t")
-                runs.append(((t.text or "") if t is not None else "",) + _style(r.find(A + "rPr"), ctx, dsz, dclr, k))
+                runs.append((_clean(t.text or "") if t is not None else "",) + _style(r.find(A + "rPr"), ctx, dsz, dclr, k))
             elif r.tag == A + "br":
                 runs.append((" ",) + _style(None, ctx, dsz, dclr, k))
         if not runs:
@@ -143,6 +143,11 @@ def _paras(tb, ctx, idx, dsz, dclr, k, bul):
             (bul and not (ppr is not None and ppr.find(A + "buNone") is not None))
         out.append(dict(idx=idx.get(id(p)), runs=runs, align=algn, bullet="\u2022 " if b else ""))
     return out
+
+
+def _clean(t):
+    t = t.replace("\uf0b7", "\u2022").replace("\uf0a7", "\u25aa")
+    return re.sub("[\ue000-\uf8ff\u200b\ufffd]", " ", t)
 
 
 def _mk(kind, x, y, w, h, **kw):
